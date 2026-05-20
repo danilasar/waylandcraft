@@ -8,3 +8,15 @@ pluginManagement {
 		gradlePluginPortal()
 	}
 }
+
+rootProject.name = 'waylandcraft'
+
+include 'core'
+include 'tray-api'
+include 'xdg-api'
+include 'wm-api'
+include 'launcher-api'
+include 'tray'
+include 'xdg'
+include 'wm'
+include 'launcher'

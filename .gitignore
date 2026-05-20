@@ -38,3 +38,11 @@ hs_err_*.log
 replay_*.log
 *.hprof
 *.jfr
+
+# vim
+
+*~
+
+# my
+
+NOTES.md

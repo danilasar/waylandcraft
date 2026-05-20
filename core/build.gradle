@@ -1,0 +1,74 @@
+plugins {
+	id 'net.fabricmc.fabric-loom' version "${loom_version}"
+	id 'maven-publish'
+}
+
+base {
+	archivesName = 'waylandcraft-core'
+}
+
+repositories {}
+
+dependencies {
+	minecraft "com.mojang:minecraft:${project.minecraft_version}"
+	implementation "net.fabricmc:fabric-loader:${project.loader_version}"
+	implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_version}"
+
+	// All addon mods loaded at dev runtime so `just run` brings up the full stack
+	localRuntime project(':tray-api')
+	localRuntime project(':xdg-api')
+	localRuntime project(':wm-api')
+	localRuntime project(':launcher-api')
+	localRuntime project(':tray')
+	localRuntime project(':xdg')
+	localRuntime project(':wm')
+	localRuntime project(':launcher')
+}
+
+processResources {
+	inputs.property "version", project.version
+	filesMatching("fabric.mod.json") {
+		expand "version": inputs.properties.version
+	}
+}
+
+tasks.withType(JavaCompile).configureEach {
+	it.options.release = 25
+}
+
+java {
+	withSourcesJar()
+	sourceCompatibility = JavaVersion.VERSION_25
+	targetCompatibility = JavaVersion.VERSION_25
+}
+
+jar {
+	inputs.property "archivesName", project.base.archivesName
+	version = null
+
+	from("${rootProject.projectDir}/LICENSE") {
+		rename { "${it}_${inputs.properties.archivesName}" }
+	}
+
+	def nativeFile = file("${rootProject.projectDir}/native/target/debug/libwaylandcraft.so")
+	if (!nativeFile.exists()) { ant.fail("native library not built — run: just native") }
+	from(nativeFile)
+}
+
+loom {
+	runs {
+		client {
+			environmentVariable("LD_LIBRARY_PATH", "${rootProject.projectDir}/native/target/debug/")
+			environmentVariable("__GL_THREADED_OPTIMIZATIONS", "0")
+		}
+	}
+}
+
+publishing {
+	publications {
+		create("mavenJava", MavenPublication) {
+			artifactId = project.base.archivesName
+			from components.java
+		}
+	}
+}

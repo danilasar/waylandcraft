@@ -1,0 +1,18 @@
+{
+	"schemaVersion": 1,
+	"id": "waylandcraft-launcher-api",
+	"version": "${version}",
+	"name": "WaylandCraft Launcher API",
+	"description": "App Launcher API for WaylandCraft addons",
+	"authors": [
+		"EVV1E"
+	],
+	"environment": "*",
+	"entrypoints": {},
+	"depends": {
+		"fabricloader": ">=0.19.2",
+		"minecraft": "~26.1.2",
+		"java": ">=25",
+		"fabric-api": "*"
+	}
+}

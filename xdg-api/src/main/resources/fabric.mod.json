@@ -1,0 +1,18 @@
+{
+	"schemaVersion": 1,
+	"id": "waylandcraft-xdg-api",
+	"version": "${version}",
+	"name": "WaylandCraft XDG API",
+	"description": "XDG desktop API for WaylandCraft addons",
+	"authors": [
+		"EVV1E"
+	],
+	"environment": "*",
+	"entrypoints": {},
+	"depends": {
+		"fabricloader": ">=0.19.2",
+		"minecraft": "~26.1.2",
+		"java": ">=25",
+		"fabric-api": "*"
+	}
+}
