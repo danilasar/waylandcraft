@@ -2,7 +2,9 @@ use crate::bridge::BridgeState;
 use crate::ddm::WLCDataState;
 use crate::egl::EGLHelper;
 use crate::output::WLCOutput;
+use crate::process::PrivateDBusSession;
 use crate::seat::WLCSeatState;
+use crate::tray::WLCTray;
 use crate::xdg_spec::XDGSpecHelper;
 use smithay::{
     backend::{allocator::dmabuf::Dmabuf, drm::DrmNode},
@@ -51,6 +53,7 @@ mod output;
 mod process;
 mod seat;
 mod svg;
+mod tray;
 mod utils;
 mod xdg_spec;
 
@@ -76,6 +79,8 @@ pub struct WLCState {
     pub seat: WLCSeatState,
     pub data: WLCDataState,
     pub output: WLCOutput,
+    pub dbus_session: Option<PrivateDBusSession>,
+    pub tray: Option<WLCTray>,
 }
 
 #[derive(Default)]
@@ -124,6 +129,8 @@ impl WLCState {
             seat,
             data,
             output,
+            dbus_session: None,
+            tray: None,
         }
     }
 }
@@ -293,6 +300,32 @@ pub(crate) fn wlc_init(
 
     let mut state = WLCState::new(display.handle(), &egl);
     state.socket = socket.socket_name().to_os_string();
+    let dbus_activation_env = vec![
+        ("WAYLAND_DISPLAY".into(), state.socket.clone()),
+        ("QT_QPA_PLATFORM".into(), "wayland".into()),
+        ("ELECTRON_OZONE_PLATFORM_HINT".into(), "auto".into()),
+        ("GDK_BACKEND".into(), "wayland".into()),
+    ];
+    state.dbus_session =
+        process::start_private_dbus_session(dbus_activation_env.clone());
+    state.tray = state
+        .dbus_session
+        .as_ref()
+        .and_then(|session| session.address.to_str())
+        .and_then(|address| {
+            WLCTray::new(
+                address,
+                dbus_activation_env
+                    .iter()
+                    .filter_map(|(key, value)| {
+                        Some((
+                            key.to_str()?.to_owned(),
+                            value.to_str()?.to_owned(),
+                        ))
+                    })
+                    .collect(),
+            )
+        });
 
     let ev_handle = event_loop.handle();
 

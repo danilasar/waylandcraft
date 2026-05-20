@@ -2,6 +2,7 @@
 
 use crate::egl::{EGLDisplay, EGLHelper};
 use crate::svg::render_svg;
+use crate::tray::{RawTrayItem, RawTrayMenuItem};
 use crate::utils::get_time;
 use crate::xdg_spec::RawDesktopEntry;
 use crate::{WaylandCraft, wlc_init};
@@ -1568,6 +1569,11 @@ pub extern "system" fn freePopup<'l>(
 #[allow(non_upper_case_globals)]
 const RawDesktopEntry_class: &str =
     "dev/evvie/waylandcraft/desktop/RawDesktopEntry";
+#[allow(non_upper_case_globals)]
+const RawTrayItem_class: &str = "dev/evvie/waylandcraft/desktop/RawTrayItem";
+#[allow(non_upper_case_globals)]
+const RawTrayMenuItem_class: &str =
+    "dev/evvie/waylandcraft/desktop/RawTrayMenuItem";
 
 fn raw_desktop_entry_to_java<'l>(
     env: &mut JNIEnv<'l>,
@@ -1712,6 +1718,255 @@ pub extern "system" fn loadDesktopEntries<'l>(
     array.into_raw()
 }
 
+fn raw_tray_item_to_java<'l>(
+    env: &mut JNIEnv<'l>,
+    item: &RawTrayItem,
+) -> JObject<'l> {
+    macro_rules! to_jstr {
+        ($s:expr) => {
+            env.new_string($s).unwrap()
+        };
+    }
+    macro_rules! nullstr {
+        () => {
+            unsafe { JString::from_raw(std::ptr::null_mut()) }
+        };
+    }
+    macro_rules! to_jstr_opt {
+        ($s:expr) => {
+            match $s {
+                Some(s) => to_jstr!(s),
+                None => nullstr!(),
+            }
+        };
+    }
+
+    let service: JString<'l> = to_jstr!(&item.service);
+    let path: JString<'l> = to_jstr!(&item.path);
+    let title: JString<'l> = to_jstr_opt!(&item.title);
+    let status: JString<'l> = to_jstr_opt!(&item.status);
+    let icon_name: JString<'l> = to_jstr_opt!(&item.icon_name);
+    let icon_path: JString<'l> = to_jstr_opt!(&item.icon_path);
+
+    let str_sig = "Ljava/lang/String;";
+    let mut ctor_sig = String::new();
+    ctor_sig += "(";
+    ctor_sig += str_sig; // service
+    ctor_sig += str_sig; // path
+    ctor_sig += str_sig; // title
+    ctor_sig += str_sig; // status
+    ctor_sig += str_sig; // iconName
+    ctor_sig += str_sig; // iconPath
+    ctor_sig += ")V";
+
+    let ctor_args = [
+        JValue::Object(&service),
+        JValue::Object(&path),
+        JValue::Object(&title),
+        JValue::Object(&status),
+        JValue::Object(&icon_name),
+        JValue::Object(&icon_path),
+    ];
+
+    env.new_object(RawTrayItem_class, ctor_sig, &ctor_args)
+        .unwrap()
+}
+
+#[unsafe(export_name = "Java_dev_evvie_waylandcraft_bridge_WaylandCraftBridge_\
+    loadTrayItems")]
+pub extern "system" fn loadTrayItems<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    ptr: jlong,
+) -> jarray {
+    let instance = jptr_to_instance(ptr);
+    let items = instance
+        .state
+        .tray
+        .as_ref()
+        .map(|tray| tray.items())
+        .unwrap_or_default();
+    let items: Vec<JObject<'l>> = items
+        .iter()
+        .map(|item| raw_tray_item_to_java(&mut env, item))
+        .collect();
+
+    let array = env
+        .new_object_array(
+            items.len() as jsize,
+            RawTrayItem_class,
+            JObject::null(),
+        )
+        .unwrap();
+
+    for (i, item) in items.iter().enumerate() {
+        env.set_object_array_element(&array, i as jsize, item)
+            .unwrap();
+    }
+
+    array.into_raw()
+}
+
+fn raw_tray_menu_item_to_java<'l>(
+    env: &mut JNIEnv<'l>,
+    item: &RawTrayMenuItem,
+) -> JObject<'l> {
+    let label = match &item.label {
+        Some(label) => env.new_string(label).unwrap(),
+        None => unsafe { JString::from_raw(std::ptr::null_mut()) },
+    };
+    let ctor_sig = "(ILjava/lang/String;ZZZIIZ)V";
+    let ctor_args = [
+        JValue::Int(item.id),
+        JValue::Object(&label),
+        JValue::Bool(item.enabled as jboolean),
+        JValue::Bool(item.visible as jboolean),
+        JValue::Bool(item.separator as jboolean),
+        JValue::Int(item.toggle_state),
+        JValue::Int(item.depth),
+        JValue::Bool(item.has_children as jboolean),
+    ];
+
+    env.new_object(RawTrayMenuItem_class, ctor_sig, &ctor_args)
+        .unwrap()
+}
+
+#[unsafe(export_name = "Java_dev_evvie_waylandcraft_bridge_WaylandCraftBridge_\
+    loadTrayMenuItems")]
+pub extern "system" fn loadTrayMenuItems<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    ptr: jlong,
+    service: JString<'l>,
+    path: JString<'l>,
+) -> jarray {
+    let instance = jptr_to_instance(ptr);
+    let service: String =
+        unsafe { env.get_string_unchecked(&service).unwrap() }.into();
+    let path: String =
+        unsafe { env.get_string_unchecked(&path).unwrap() }.into();
+    let items = instance
+        .state
+        .tray
+        .as_ref()
+        .map(|tray| tray.menu_items(&service, &path))
+        .unwrap_or_default();
+    let items: Vec<JObject<'l>> = items
+        .iter()
+        .map(|item| raw_tray_menu_item_to_java(&mut env, item))
+        .collect();
+
+    let array = env
+        .new_object_array(
+            items.len() as jsize,
+            RawTrayMenuItem_class,
+            JObject::null(),
+        )
+        .unwrap();
+
+    for (i, item) in items.iter().enumerate() {
+        env.set_object_array_element(&array, i as jsize, item)
+            .unwrap();
+    }
+
+    array.into_raw()
+}
+
+#[unsafe(export_name = "Java_dev_evvie_waylandcraft_bridge_WaylandCraftBridge_\
+    trayItemActivate")]
+pub extern "system" fn trayItemActivate<'l>(
+    env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    ptr: jlong,
+    service: JString<'l>,
+    path: JString<'l>,
+) -> jboolean {
+    let instance = jptr_to_instance(ptr);
+    let service: String =
+        unsafe { env.get_string_unchecked(&service).unwrap() }.into();
+    let path: String =
+        unsafe { env.get_string_unchecked(&path).unwrap() }.into();
+
+    instance
+        .state
+        .tray
+        .as_ref()
+        .is_some_and(|tray| tray.activate(&service, &path)) as jboolean
+}
+
+#[unsafe(export_name = "Java_dev_evvie_waylandcraft_bridge_WaylandCraftBridge_\
+    trayItemContextMenu")]
+pub extern "system" fn trayItemContextMenu<'l>(
+    env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    ptr: jlong,
+    service: JString<'l>,
+    path: JString<'l>,
+) -> jboolean {
+    let instance = jptr_to_instance(ptr);
+    let service: String =
+        unsafe { env.get_string_unchecked(&service).unwrap() }.into();
+    let path: String =
+        unsafe { env.get_string_unchecked(&path).unwrap() }.into();
+
+    instance
+        .state
+        .tray
+        .as_ref()
+        .is_some_and(|tray| tray.context_menu(&service, &path)) as jboolean
+}
+
+#[unsafe(export_name = "Java_dev_evvie_waylandcraft_bridge_WaylandCraftBridge_\
+    trayMenuItemEvent")]
+pub extern "system" fn trayMenuItemEvent<'l>(
+    env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    ptr: jlong,
+    service: JString<'l>,
+    path: JString<'l>,
+    id: jint,
+    event_id: JString<'l>,
+) -> jboolean {
+    let instance = jptr_to_instance(ptr);
+    let service: String =
+        unsafe { env.get_string_unchecked(&service).unwrap() }.into();
+    let path: String =
+        unsafe { env.get_string_unchecked(&path).unwrap() }.into();
+    let event_id: String =
+        unsafe { env.get_string_unchecked(&event_id).unwrap() }.into();
+
+    instance
+        .state
+        .tray
+        .as_ref()
+        .is_some_and(|tray| tray.menu_event(&service, &path, id, &event_id))
+        as jboolean
+}
+
+#[unsafe(export_name = "Java_dev_evvie_waylandcraft_bridge_WaylandCraftBridge_\
+    trayMenuItemAboutToShow")]
+pub extern "system" fn trayMenuItemAboutToShow<'l>(
+    env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    ptr: jlong,
+    service: JString<'l>,
+    path: JString<'l>,
+    id: jint,
+) -> jboolean {
+    let instance = jptr_to_instance(ptr);
+    let service: String =
+        unsafe { env.get_string_unchecked(&service).unwrap() }.into();
+    let path: String =
+        unsafe { env.get_string_unchecked(&path).unwrap() }.into();
+
+    instance
+        .state
+        .tray
+        .as_ref()
+        .is_some_and(|tray| tray.menu_about_to_show(&service, &path, id))
+        as jboolean
+}
+
 #[unsafe(export_name = "Java_dev_evvie_waylandcraft_bridge_WaylandCraftBridge_\
     renderSVG")]
 pub extern "system" fn renderSVG<'l>(
@@ -1746,6 +2001,17 @@ pub extern "system" fn execApp<'l>(
 
     let env_vars = vec![
         ("WAYLAND_DISPLAY".into(), instance.state.socket.clone()),
+        (
+            "DBUS_SESSION_BUS_ADDRESS".into(),
+            instance
+                .state
+                .dbus_session
+                .as_ref()
+                .map(|session| session.address.clone())
+                .unwrap_or_else(|| {
+                    "unix:path=/run/waylandcraft-disabled-dbus".into()
+                }),
+        ),
         ("QT_QPA_PLATFORM".into(), "wayland".into()),
         ("ELECTRON_OZONE_PLATFORM_HINT".into(), "auto".into()),
         ("GDK_BACKEND".into(), "wayland".into()),

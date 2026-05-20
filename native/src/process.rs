@@ -2,36 +2,79 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-pub fn spawn(
-    cmd: String,
-    args: Vec<String>,
-    env: Vec<(OsString, OsString)>,
-) -> Result<(), ()> {
-    let use_private_dbus = executable_exists("dbus-run-session");
-    let mut command = if use_private_dbus {
-        let mut command = Command::new("dbus-run-session");
-        command.arg("--").arg(cmd).args(args);
-        command
-    } else {
-        let mut command = Command::new(cmd);
-        command.args(args);
-        command
-    };
+pub struct PrivateDBusSession {
+    pub address: OsString,
+    pid: libc::pid_t,
+}
 
+impl Drop for PrivateDBusSession {
+    fn drop(&mut self) {
+        unsafe {
+            libc::kill(self.pid, libc::SIGTERM);
+        }
+    }
+}
+
+pub fn start_private_dbus_session(
+    env: Vec<(OsString, OsString)>,
+) -> Option<PrivateDBusSession> {
+    if !executable_exists("dbus-daemon") {
+        return None;
+    }
+
+    let mut command = Command::new("dbus-daemon");
     command
+        .args(["--session", "--fork", "--print-address=1", "--print-pid=1"])
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
         .stderr(Stdio::null());
 
-    // Remove evil environment variables of the devil
+    sanitize_desktop_env(&mut command);
+    command.envs(env);
+
+    let output = command.output().ok()?;
+
+    if !output.status.success() {
+        return None;
+    }
+
+    let stdout = String::from_utf8(output.stdout).ok()?;
+    let mut lines = stdout.lines();
+    let address = lines.next()?.trim();
+    let pid: u32 = lines.next()?.trim().parse().ok()?;
+
+    Some(PrivateDBusSession {
+        address: address.into(),
+        pid: pid as libc::pid_t,
+    })
+}
+
+fn sanitize_desktop_env(command: &mut Command) {
     command
         .env_remove("DISPLAY")
         .env_remove("WAYLAND_DISPLAY")
         .env_remove("DBUS_SESSION_BUS_ADDRESS")
         .env_remove("LD_LIBRARY_PATH");
+}
+
+pub fn spawn(
+    cmd: String,
+    args: Vec<String>,
+    env: Vec<(OsString, OsString)>,
+) -> Result<(), ()> {
+    let has_dbus_session =
+        env.iter().any(|(key, _)| key == "DBUS_SESSION_BUS_ADDRESS");
+    let mut command = Command::new(cmd);
+    command
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+
+    // Remove evil environment variables of the devil
+    sanitize_desktop_env(&mut command);
 
     command.envs(env);
-    if !use_private_dbus {
+    if !has_dbus_session {
         command.env(
             "DBUS_SESSION_BUS_ADDRESS",
             "unix:path=/run/waylandcraft-disabled-dbus",

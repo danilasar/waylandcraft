@@ -12,6 +12,7 @@ import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.input.CharacterEvent;
 import net.minecraft.client.input.KeyEvent;
+import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 
@@ -21,6 +22,7 @@ public class AppLauncherScreen extends Screen {
 	private AppListWidget list;
 	private CategorySelectorWidget categorySelector;
 	private EditBox searchBox;
+	private TrayOverlay trayOverlay;
 	
 	private Component header;
 	
@@ -57,6 +59,7 @@ public class AppLauncherScreen extends Screen {
 		categorySelector.setElementSize(categoryButtonSize);
 		categorySelector.setRectangle(catSelW, listHeight + 25, listX - catSelW - 10, listY - 25);
 		this.addRenderableWidget(categorySelector);
+		trayOverlay = new TrayOverlay(wlc);
 		
 		filterSetEntries(null);
 	}
@@ -140,6 +143,12 @@ public class AppLauncherScreen extends Screen {
 	}
 	
 	@Override
+	public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
+		if(trayOverlay != null && trayOverlay.mouseClicked(event.x(), event.y(), event.button())) return true;
+		return super.mouseClicked(event, doubleClick);
+	}
+	
+	@Override
 	public boolean isPauseScreen() {
 		return false;
 	}
@@ -152,6 +161,7 @@ public class AppLauncherScreen extends Screen {
 		if(searchBox.getY() >= 5 + font.lineHeight + 5) {
 			context.text(font, header, width / 2 - font.width(header) / 2, 5, Color.white.getRGB());
 		}
+		if(trayOverlay != null) trayOverlay.extractRenderState(context, mouseX, mouseY);
 	}
 	
 	public void launch(DesktopEntry entry) {

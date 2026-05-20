@@ -20,6 +20,8 @@ import dev.evvie.waylandcraft.CursorShape;
 import dev.evvie.waylandcraft.WaylandCraft;
 import dev.evvie.waylandcraft.bridge.WLCAbstractWindow.SurfaceGeometry;
 import dev.evvie.waylandcraft.desktop.RawDesktopEntry;
+import dev.evvie.waylandcraft.desktop.RawTrayMenuItem;
+import dev.evvie.waylandcraft.desktop.RawTrayItem;
 import dev.evvie.waylandcraft.render.BufferTexture.DmabufTexture;
 import dev.evvie.waylandcraft.render.WindowFramebuffer;
 import net.minecraft.client.Minecraft;
@@ -597,6 +599,30 @@ public class WaylandCraftBridge {
 		return loadDesktopEntries(instance);
 	}
 	
+	public RawTrayItem[] loadTrayItems() {
+		return loadTrayItems(instance);
+	}
+	
+	public boolean activateTrayItem(String service, String path) {
+		return trayItemActivate(instance, service, path);
+	}
+	
+	public boolean openTrayItemContextMenu(String service, String path) {
+		return trayItemContextMenu(instance, service, path);
+	}
+	
+	public RawTrayMenuItem[] loadTrayMenuItems(String service, String path) {
+		return loadTrayMenuItems(instance, service, path);
+	}
+	
+	public boolean clickTrayMenuItem(String service, String path, int id) {
+		return trayMenuItemEvent(instance, service, path, id, "clicked");
+	}
+	
+	public boolean aboutToShowTrayMenuItem(String service, String path, int id) {
+		return trayMenuItemAboutToShow(instance, service, path, id);
+	}
+	
 	public boolean renderSVG(File file, int width, int height, long ptr) {
 		return renderSVG(file.getAbsolutePath(), width, height, ptr);
 	}
@@ -754,6 +780,12 @@ public class WaylandCraftBridge {
 	
 	private static native RawDesktopEntry loadDesktopEntry(long instance, String path);
 	private static native RawDesktopEntry[] loadDesktopEntries(long instance);
+	private static native RawTrayItem[] loadTrayItems(long instance);
+	private static native RawTrayMenuItem[] loadTrayMenuItems(long instance, String service, String path);
+	private static native boolean trayItemActivate(long instance, String service, String path);
+	private static native boolean trayItemContextMenu(long instance, String service, String path);
+	private static native boolean trayMenuItemEvent(long instance, String service, String path, int id, String eventId);
+	private static native boolean trayMenuItemAboutToShow(long instance, String service, String path, int id);
 	
 	private static native boolean renderSVG(String path, int width, int height, long ptr);
 	

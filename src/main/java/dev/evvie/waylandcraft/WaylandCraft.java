@@ -20,6 +20,7 @@ import dev.evvie.waylandcraft.bridge.WLCToplevel;
 import dev.evvie.waylandcraft.bridge.WaylandCraftBridge;
 import dev.evvie.waylandcraft.bridge.WaylandCraftBridge.ResizeRequest;
 import dev.evvie.waylandcraft.bridge.WaylandCraftBridge.Size;
+import dev.evvie.waylandcraft.desktop.TrayManager;
 import dev.evvie.waylandcraft.desktop.XDGDesktopManager;
 import dev.evvie.waylandcraft.grabs.DNDGrab;
 import dev.evvie.waylandcraft.grabs.MoveGrab;
@@ -75,6 +76,7 @@ public class WaylandCraft implements ModInitializer, ClientModInitializer {
 	
 	public WindowItemManager itemManager = new WindowItemManager(this);
 	public XDGDesktopManager xdgManager;
+	public TrayManager trayManager;
 	public WaylandCraftSettingsManager settingsManager;
 	
 	public KeyMapping keyOpenScreen;
@@ -132,6 +134,7 @@ public class WaylandCraft implements ModInitializer, ClientModInitializer {
 			bridge = WaylandCraftBridge.start();
 			waylandSocket = bridge.getSocket();
 			xdgManager = new XDGDesktopManager(this);
+			trayManager = new TrayManager(this);
 			settingsManager = new WaylandCraftSettingsManager(this);
 			
 			LOGGER.info("Server started on " + waylandSocket);
