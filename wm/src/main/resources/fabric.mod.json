@@ -1,0 +1,29 @@
+{
+	"schemaVersion": 1,
+	"id": "waylandcraft-wm",
+	"version": "${version}",
+	"name": "WaylandCraft Window Manager",
+	"description": "Window Manager screen for WaylandCraft",
+	"authors": [
+		"EVV1E"
+	],
+	"environment": "client",
+	"entrypoints": {
+		"client": [
+			"dev.evvie.waylandcraft.wm.WMAddon"
+		],
+		"waylandcraft:addon": [
+			"dev.evvie.waylandcraft.wm.WMAddon"
+		]
+	},
+	"depends": {
+		"fabricloader": ">=0.19.2",
+		"minecraft": "~26.1.2",
+		"java": ">=25",
+		"fabric-api": "*",
+		"waylandcraft": "*",
+		"waylandcraft-tray": "*",
+		"waylandcraft-xdg": "*",
+		"waylandcraft-wm-api": "*"
+	}
+}

@@ -1,0 +1,28 @@
+{
+	"schemaVersion": 1,
+	"id": "waylandcraft-launcher",
+	"version": "${version}",
+	"name": "WaylandCraft Launcher",
+	"description": "App Launcher screen for WaylandCraft",
+	"authors": [
+		"EVV1E"
+	],
+	"environment": "client",
+	"entrypoints": {
+		"client": [
+			"dev.evvie.waylandcraft.launcher.LauncherAddon"
+		],
+		"waylandcraft:addon": [
+			"dev.evvie.waylandcraft.launcher.LauncherAddon"
+		]
+	},
+	"depends": {
+		"fabricloader": ">=0.19.2",
+		"minecraft": "~26.1.2",
+		"java": ">=25",
+		"fabric-api": "*",
+		"waylandcraft": "*",
+		"waylandcraft-xdg": "*",
+		"waylandcraft-launcher-api": "*"
+	}
+}

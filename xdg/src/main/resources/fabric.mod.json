@@ -1,0 +1,27 @@
+{
+	"schemaVersion": 1,
+	"id": "waylandcraft-xdg",
+	"version": "${version}",
+	"name": "WaylandCraft XDG",
+	"description": "XDG desktop integration for WaylandCraft",
+	"authors": [
+		"EVV1E"
+	],
+	"environment": "client",
+	"entrypoints": {
+		"client": [
+			"dev.evvie.waylandcraft.xdg.XDGAddon"
+		],
+		"waylandcraft:addon": [
+			"dev.evvie.waylandcraft.xdg.XDGAddon"
+		]
+	},
+	"depends": {
+		"fabricloader": ">=0.19.2",
+		"minecraft": "~26.1.2",
+		"java": ">=25",
+		"fabric-api": "*",
+		"waylandcraft": "*",
+		"waylandcraft-xdg-api": "*"
+	}
+}
