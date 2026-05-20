@@ -9,19 +9,14 @@ import dev.evvie.waylandcraft.WaylandCraft;
 import dev.evvie.waylandcraft.WaylandCraft.KeyboardCaptureMode;
 import dev.evvie.waylandcraft.bridge.IconSurface;
 import dev.evvie.waylandcraft.bridge.WLCAbstractWindow.SurfaceGeometry;
-import dev.evvie.waylandcraft.bridge.WLCToplevel;
-import dev.evvie.waylandcraft.desktop.DesktopEntry;
 import dev.evvie.waylandcraft.render.RenderUtils;
 import dev.evvie.waylandcraft.render.WindowFramebuffer;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements;
-import net.minecraft.ChatFormatting;
 import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
-import net.minecraft.network.chat.Component;
-import net.minecraft.network.chat.Style;
 import net.minecraft.resources.Identifier;
 
 public class WaylandHudRenderer {
@@ -59,37 +54,6 @@ public class WaylandHudRenderer {
 			yoff += ystep;
 		}
 		
-		for(WLCToplevel toplevel : WaylandCraft.instance.bridge.getMappedToplevels()) {
-			String appID = toplevel.appID;
-			DesktopEntry entry = wlc.xdgManager.forAppId(appID);
-			
-			String name = "<unknown app>";
-			if(appID != null) name = appID;
-			if(entry != null && entry.name != null) name = entry.name;
-			
-			Style style = Style.EMPTY;
-			Color color = Color.white;
-			
-			if(!wlc.hasDisplayFor(toplevel)) {
-				color = Color.lightGray;
-			}
-			if(toplevel == wlc.bridge.getMostRecentFocus()) {
-				style = style.applyFormat(ChatFormatting.UNDERLINE);
-			}
-			
-			int x = context.guiWidth() - font.width(name) - 10;
-			context.text(font, Component.literal(name).withStyle(style), x, yoff, color.getRGB(), true);
-			
-			if(entry != null) {
-				Identifier icon = entry.getIcon();
-				int iconX = x - font.lineHeight - 2;
-				int iconY = yoff;
-				int iconSize = font.lineHeight;
-				if(icon != null) context.blit(icon, iconX, iconY, iconX + iconSize, iconY + iconSize, 0.0f, 1.0f, 0.0f, 1.0f);
-			}
-			
-			yoff += ystep;
-		}
 	}
 	
 	private void extractPinnedToplevelRenderState(GuiGraphicsExtractor context, DeltaTracker deltaTracker) {
