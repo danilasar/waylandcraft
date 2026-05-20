@@ -16,10 +16,25 @@ use smithay::reexports::wayland_server::{
 use std::ops::DerefMut;
 use std::os::fd::AsFd;
 use std::sync::{Arc, Mutex};
+use wayland_protocols_wlr::data_control::v1::server::{
+    zwlr_data_control_device_v1::{
+        self, ZwlrDataControlDeviceV1 as ZwlrDataControlDevice,
+    },
+    zwlr_data_control_manager_v1::{
+        self, ZwlrDataControlManagerV1 as ZwlrDataControlManager,
+    },
+    zwlr_data_control_offer_v1::{
+        self, ZwlrDataControlOfferV1 as ZwlrDataControlOffer,
+    },
+    zwlr_data_control_source_v1::{
+        self, ZwlrDataControlSourceV1 as ZwlrDataControlSource,
+    },
+};
 
 pub struct WLCDataState {
     pub devices: Vec<WlDataDevice>,
-    pub clipboard: Option<WlDataSource>,
+    pub control_devices: Vec<ZwlrDataControlDevice>,
+    pub clipboard: Option<ClipboardSource>,
     pub clipboard_focus: Option<Client>,
     pub dnd: Option<WLCDndEvent>,
     display_handle: DisplayHandle,
@@ -56,7 +71,7 @@ struct WLCDataSourceData {
 type WLCDataOffer = Arc<Mutex<WLCDataOfferData>>;
 struct WLCDataOfferData {
     // NOTE: The source is in the id space of the source client!!
-    source: WlDataSource,
+    source: ClipboardSource,
     device: WlDataDevice,
 }
 
@@ -69,8 +84,20 @@ struct WLCDataDeviceData {
     dnd_offer: Option<WlDataOffer>,
 }
 
-fn with_source_data<F, R>(source: &WlDataSource, f: F) -> R
+type WLCDataControlOffer = Arc<Mutex<WLCDataControlOfferData>>;
+struct WLCDataControlOfferData {
+    source: ClipboardSource,
+}
+
+#[derive(Clone, PartialEq)]
+pub enum ClipboardSource {
+    Wayland(WlDataSource),
+    DataControl(ZwlrDataControlSource),
+}
+
+fn with_source_data<S, F, R>(source: &S, f: F) -> R
 where
+    S: Resource,
     F: FnOnce(&mut WLCDataSourceData) -> R,
 {
     let mut guard = source.data::<WLCDataSource>().unwrap().lock().unwrap();
@@ -96,10 +123,63 @@ where
     f(data)
 }
 
+fn with_control_offer_data<F, R>(offer: &ZwlrDataControlOffer, f: F) -> R
+where
+    F: FnOnce(&mut WLCDataControlOfferData) -> R,
+{
+    let mut guard =
+        offer.data::<WLCDataControlOffer>().unwrap().lock().unwrap();
+    let data = guard.deref_mut();
+    f(data)
+}
+
+impl ClipboardSource {
+    fn is_alive(&self) -> bool {
+        match self {
+            ClipboardSource::Wayland(source) => source.is_alive(),
+            ClipboardSource::DataControl(source) => source.is_alive(),
+        }
+    }
+
+    fn mime(&self) -> Vec<String> {
+        match self {
+            ClipboardSource::Wayland(source) => {
+                with_source_data(source, |data| data.mime.clone())
+            }
+            ClipboardSource::DataControl(source) => {
+                with_source_data(source, |data| data.mime.clone())
+            }
+        }
+    }
+
+    fn send(&self, mime_type: String, fd: impl AsFd) {
+        match self {
+            ClipboardSource::Wayland(source) => {
+                source.send(mime_type, fd.as_fd());
+            }
+            ClipboardSource::DataControl(source) => {
+                source.send(mime_type, fd.as_fd());
+            }
+        }
+    }
+
+    fn cancelled(&self) {
+        match self {
+            ClipboardSource::Wayland(source) => {
+                source.cancelled();
+            }
+            ClipboardSource::DataControl(source) => {
+                source.cancelled();
+            }
+        }
+    }
+}
+
 impl WLCDataState {
     pub fn new(display_handle: &DisplayHandle) -> Self {
         WLCDataState {
             devices: vec![],
+            control_devices: vec![],
             clipboard: None,
             clipboard_focus: None,
             dnd: None,
@@ -110,6 +190,8 @@ impl WLCDataState {
     pub fn create_global(&self) {
         self.display_handle
             .create_global::<WLCState, WlDDM, ()>(3, ());
+        self.display_handle
+            .create_global::<WLCState, ZwlrDataControlManager, ()>(2, ());
     }
 
     pub fn update_clipboard_client(&mut self, client: Option<Client>) {
@@ -147,15 +229,48 @@ impl WLCDataState {
                     .unwrap();
 
                 device.data_offer(&offer);
-                with_source_data(clipboard, |data| {
-                    for m in data.mime.iter().cloned() {
-                        offer.offer(m);
-                    }
-                });
+                for m in clipboard.mime() {
+                    offer.offer(m);
+                }
                 device.selection(Some(&offer));
             } else {
                 device.selection(None);
             }
+        }
+    }
+
+    fn send_control_clipboard(&self) {
+        for device in &self.control_devices {
+            self.send_control_clipboard_to_device(device);
+        }
+    }
+
+    fn send_control_clipboard_to_device(&self, device: &ZwlrDataControlDevice) {
+        if let Some(clipboard) = &self.clipboard {
+            let device_client = match device.client() {
+                Some(client) => client,
+                None => return,
+            };
+
+            let offer_data = WLCDataControlOfferData {
+                source: clipboard.clone(),
+            };
+            let offer_data = Arc::new(Mutex::new(offer_data));
+            let offer = device_client
+                .create_resource::<
+                    ZwlrDataControlOffer,
+                    WLCDataControlOffer,
+                    WLCState,
+                >(&self.display_handle, 1, offer_data)
+                .unwrap();
+
+            device.data_offer(&offer);
+            for m in clipboard.mime() {
+                offer.offer(m);
+            }
+            device.selection(Some(&offer));
+        } else {
+            device.selection(None);
         }
     }
 
@@ -197,7 +312,7 @@ impl WLCDataState {
 
         // Create offer
         let offer_data = WLCDataOfferData {
-            source: source.clone(),
+            source: ClipboardSource::Wayland(source.clone()),
             device: device.clone(),
         };
         let offer_data = Arc::new(Mutex::new(offer_data));
@@ -488,8 +603,9 @@ impl Dispatch<WlDataSource, WLCDataSource> for WLCState {
                         return;
                     }
                     let offer = data.dnd_offer.as_ref().unwrap();
-                    let matches_source =
-                        with_offer_data(offer, |data| data.source == *source);
+                    let matches_source = with_offer_data(offer, |data| {
+                        data.source == ClipboardSource::Wayland(source.clone())
+                    });
                     if matches_source {
                         offer.source_actions(actions);
                     }
@@ -505,8 +621,15 @@ impl Dispatch<WlDataSource, WLCDataSource> for WLCState {
         source: &WlDataSource,
         _data: &WLCDataSource,
     ) {
-        if state.data.clipboard.as_ref().is_some_and(|c| c == source) {
+        if state
+            .data
+            .clipboard
+            .as_ref()
+            .is_some_and(|c| *c == ClipboardSource::Wayland(source.clone()))
+        {
             state.data.clipboard = None;
+            state.data.send_clipboard();
+            state.data.send_control_clipboard();
         }
         if let Some(dnd) = &state.data.dnd
             && Some(source) == dnd.source.as_ref()
@@ -601,8 +724,9 @@ impl Dispatch<WlDataDevice, WLCDataDevice> for WLCState {
                 if let Some(old_clipboard) = &state.data.clipboard {
                     old_clipboard.cancelled();
                 }
-                state.data.clipboard = source;
+                state.data.clipboard = source.map(ClipboardSource::Wayland);
                 state.data.send_clipboard();
+                state.data.send_control_clipboard();
             }
             wl_data_device::Request::Release => {}
             _ => unreachable!(),
@@ -636,9 +760,7 @@ impl Dispatch<WlDataOffer, WLCDataOffer> for WLCState {
                         return;
                     }
 
-                    let mime = with_source_data(&data.source, |source_data| {
-                        source_data.mime.clone()
-                    });
+                    let mime = data.source.mime();
 
                     if !mime.contains(&mime_type) {
                         return;
@@ -653,11 +775,13 @@ impl Dispatch<WlDataOffer, WLCDataOffer> for WLCState {
                     None => return,
                 };
                 with_offer_data(offer, |data| {
-                    if Some(&data.source) != dnd.source.as_ref() {
+                    let ClipboardSource::Wayland(source) = &data.source else {
                         return;
+                    };
+                    if Some(source) == dnd.source.as_ref() {
+                        source.target(mime_type.clone());
+                        dnd.mime = mime_type;
                     }
-                    data.source.target(mime_type.clone());
-                    dnd.mime = mime_type;
                 });
             }
             wl_data_offer::Request::Destroy => {
@@ -671,7 +795,9 @@ impl Dispatch<WlDataOffer, WLCDataOffer> for WLCState {
             }
             wl_data_offer::Request::Finish => {
                 with_offer_data(offer, |data| {
-                    data.source.dnd_finished();
+                    if let ClipboardSource::Wayland(source) = &data.source {
+                        source.dnd_finished();
+                    }
                 });
             }
             wl_data_offer::Request::SetActions {
@@ -688,7 +814,10 @@ impl Dispatch<WlDataOffer, WLCDataOffer> for WLCState {
                 };
 
                 let source_actions = with_offer_data(offer, |data| {
-                    with_source_data(&data.source, |sdata| sdata.actions)
+                    let ClipboardSource::Wayland(source) = &data.source else {
+                        return DndAction::None;
+                    };
+                    with_source_data(source, |sdata| sdata.actions)
                 });
 
                 let actions = dnd_actions & source_actions;
@@ -730,5 +859,188 @@ impl Dispatch<WlDataOffer, WLCDataOffer> for WLCState {
         _offer: &WlDataOffer,
         _data: &WLCDataOffer,
     ) {
+    }
+}
+
+impl GlobalDispatch<ZwlrDataControlManager, ()> for WLCState {
+    fn bind(
+        _state: &mut Self,
+        _handle: &DisplayHandle,
+        _client: &Client,
+        resource: New<ZwlrDataControlManager>,
+        _data: &(),
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        let _manager: ZwlrDataControlManager = data_init.init(resource, ());
+    }
+}
+
+impl Dispatch<ZwlrDataControlManager, ()> for WLCState {
+    fn request(
+        state: &mut Self,
+        _client: &Client,
+        _manager: &ZwlrDataControlManager,
+        request: zwlr_data_control_manager_v1::Request,
+        _data: &(),
+        _disp: &DisplayHandle,
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        match request {
+            zwlr_data_control_manager_v1::Request::CreateDataSource { id } => {
+                let source_data = WLCDataSourceData {
+                    usage: SourceUsage::Unused,
+                    mime: vec![],
+                    actions: DndAction::None,
+                };
+                let source_data = Arc::new(Mutex::new(source_data));
+                let _source: ZwlrDataControlSource =
+                    data_init.init(id, source_data);
+            }
+            zwlr_data_control_manager_v1::Request::GetDataDevice {
+                id,
+                seat: _,
+            } => {
+                let device = data_init.init(id, ());
+                state.data.control_devices.push(device.clone());
+                state.data.send_control_clipboard_to_device(&device);
+            }
+            zwlr_data_control_manager_v1::Request::Destroy => {}
+            _ => unreachable!(),
+        }
+    }
+}
+
+impl Dispatch<ZwlrDataControlSource, WLCDataSource> for WLCState {
+    fn request(
+        state: &mut Self,
+        _client: &Client,
+        source: &ZwlrDataControlSource,
+        request: zwlr_data_control_source_v1::Request,
+        _data: &WLCDataSource,
+        _disp: &DisplayHandle,
+        _data_init: &mut DataInit<'_, Self>,
+    ) {
+        match request {
+            zwlr_data_control_source_v1::Request::Offer { mime_type } => {
+                with_source_data(source, |data| {
+                    if data.usage != SourceUsage::Unused {
+                        source.post_error(
+                            zwlr_data_control_source_v1::Error::InvalidOffer,
+                            "offer sent after set_selection",
+                        );
+                        return;
+                    }
+                    data.mime.push(mime_type);
+                });
+            }
+            zwlr_data_control_source_v1::Request::Destroy => {
+                if state.data.clipboard.as_ref().is_some_and(|c| {
+                    *c == ClipboardSource::DataControl(source.clone())
+                }) {
+                    state.data.clipboard = None;
+                    state.data.send_clipboard();
+                    state.data.send_control_clipboard();
+                }
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    fn destroyed(
+        state: &mut Self,
+        _client: ClientId,
+        source: &ZwlrDataControlSource,
+        _data: &WLCDataSource,
+    ) {
+        if state
+            .data
+            .clipboard
+            .as_ref()
+            .is_some_and(|c| *c == ClipboardSource::DataControl(source.clone()))
+        {
+            state.data.clipboard = None;
+            state.data.send_clipboard();
+            state.data.send_control_clipboard();
+        }
+    }
+}
+
+impl Dispatch<ZwlrDataControlDevice, ()> for WLCState {
+    fn request(
+        state: &mut Self,
+        _client: &Client,
+        device: &ZwlrDataControlDevice,
+        request: zwlr_data_control_device_v1::Request,
+        _data: &(),
+        _disp: &DisplayHandle,
+        _data_init: &mut DataInit<'_, Self>,
+    ) {
+        match request {
+            zwlr_data_control_device_v1::Request::SetSelection { source } => {
+                if let Some(source) = &source {
+                    with_source_data(source, |data| {
+                        if data.usage != SourceUsage::Unused {
+                            device.post_error(
+                                zwlr_data_control_device_v1::Error::UsedSource,
+                                "reused data control source",
+                            );
+                            return;
+                        }
+                        data.usage = SourceUsage::Selection;
+                    });
+                }
+
+                if let Some(old_clipboard) = &state.data.clipboard {
+                    old_clipboard.cancelled();
+                }
+                state.data.clipboard = source.map(ClipboardSource::DataControl);
+                state.data.send_clipboard();
+                state.data.send_control_clipboard();
+            }
+            zwlr_data_control_device_v1::Request::SetPrimarySelection {
+                source: _,
+            } => {}
+            zwlr_data_control_device_v1::Request::Destroy => {}
+            _ => unreachable!(),
+        }
+    }
+
+    fn destroyed(
+        state: &mut Self,
+        _client: ClientId,
+        device: &ZwlrDataControlDevice,
+        _data: &(),
+    ) {
+        state.data.control_devices.retain(|d| d != device);
+    }
+}
+
+impl Dispatch<ZwlrDataControlOffer, WLCDataControlOffer> for WLCState {
+    fn request(
+        _state: &mut Self,
+        _client: &Client,
+        offer: &ZwlrDataControlOffer,
+        request: zwlr_data_control_offer_v1::Request,
+        _data: &WLCDataControlOffer,
+        _disp: &DisplayHandle,
+        _data_init: &mut DataInit<'_, Self>,
+    ) {
+        match request {
+            zwlr_data_control_offer_v1::Request::Receive { mime_type, fd } => {
+                with_control_offer_data(offer, |data| {
+                    if !data.source.is_alive() {
+                        return;
+                    }
+
+                    if !data.source.mime().contains(&mime_type) {
+                        return;
+                    }
+
+                    data.source.send(mime_type, fd.as_fd());
+                });
+            }
+            zwlr_data_control_offer_v1::Request::Destroy => {}
+            _ => unreachable!(),
+        }
     }
 }

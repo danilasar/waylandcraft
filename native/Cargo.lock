@@ -1525,6 +1525,7 @@ dependencies = [
  "resvg",
  "shlex",
  "smithay",
+ "wayland-protocols-wlr",
  "xkbcommon 0.8.0",
 ]
 
