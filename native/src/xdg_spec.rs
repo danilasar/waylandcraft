@@ -1,15 +1,16 @@
 use crate::process::spawn;
 use cosmic_freedesktop_icons::lookup;
 use freedesktop_desktop_entry::{
-    DesktopEntry, desktop_entries, find_app_by_id, get_languages_from_env,
-    unicase::Ascii,
+    DesktopEntry, current_desktop, desktop_entries, find_app_by_id,
+    get_languages_from_env, unicase::Ascii,
 };
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub struct XDGSpecHelper {
     locales: Vec<String>,
     entries: Vec<DesktopEntry>,
+    current_desktops: Vec<String>,
 }
 
 pub struct RawDesktopEntry {
@@ -28,9 +29,14 @@ pub struct RawDesktopEntry {
 impl XDGSpecHelper {
     pub fn init() -> Self {
         let locales = get_languages_from_env();
+        let current_desktops = current_desktop().unwrap_or_default();
         let entries = desktop_entries(&locales);
 
-        XDGSpecHelper { locales, entries }
+        XDGSpecHelper {
+            locales,
+            entries,
+            current_desktops,
+        }
     }
 
     fn to_raw(&self, entry: &DesktopEntry) -> RawDesktopEntry {
@@ -72,11 +78,18 @@ impl XDGSpecHelper {
 
     pub fn load_entry(&self, path: PathBuf) -> Option<RawDesktopEntry> {
         let entry = DesktopEntry::from_path(path, Some(&self.locales)).ok()?;
+        if !self.should_include(&entry) {
+            return None;
+        }
         Some(self.to_raw(&entry))
     }
 
     pub fn get_raw_entries(&self) -> Vec<RawDesktopEntry> {
-        self.entries.iter().map(|e| self.to_raw(e)).collect()
+        self.entries
+            .iter()
+            .filter(|e| self.should_include(e))
+            .map(|e| self.to_raw(e))
+            .collect()
     }
 
     fn resolve_icon_path(&self, entry: &DesktopEntry) -> Option<PathBuf> {
@@ -104,6 +117,44 @@ impl XDGSpecHelper {
         lookup(icon).find()
     }
 
+    fn should_include(&self, entry: &DesktopEntry) -> bool {
+        if entry.hidden() {
+            return false;
+        }
+
+        if entry.type_().is_some_and(|t| t != "Application") {
+            return false;
+        }
+
+        if entry.name(&self.locales).is_none() {
+            return false;
+        }
+
+        if entry.exec().is_none() {
+            return false;
+        }
+
+        if let Some(only_show_in) = entry.only_show_in()
+            && !desktop_list_matches(&only_show_in, &self.current_desktops)
+        {
+            return false;
+        }
+
+        if let Some(not_show_in) = entry.not_show_in()
+            && desktop_list_matches(&not_show_in, &self.current_desktops)
+        {
+            return false;
+        }
+
+        if let Some(try_exec) = entry.try_exec()
+            && !executable_exists(try_exec)
+        {
+            return false;
+        }
+
+        true
+    }
+
     pub fn exec_app(
         &self,
         app_id: String,
@@ -118,53 +169,162 @@ impl XDGSpecHelper {
         env: Vec<(OsString, OsString)>,
     ) -> Option<()> {
         let entry = find_app_by_id(&self.entries, Ascii::new(&app_id))?;
+        if !self.should_include(entry) {
+            return None;
+        }
         let exec = entry.exec()?;
-        let mut args = split_exec(exec).ok()?;
+        let mut args = split_exec(entry, exec, &self.locales).ok()?;
 
         if args.is_empty() {
             return None;
         }
 
-        let cmd = args.remove(0);
+        let mut cmd = args.remove(0);
+        if entry.terminal() {
+            let terminal = terminal_command()?;
+            let mut terminal_args = terminal.1;
+            terminal_args.push(cmd);
+            terminal_args.append(&mut args);
+            cmd = terminal.0;
+            args = terminal_args;
+        }
+
         spawn(cmd, args, env).ok()?;
 
         Some(())
     }
 }
 
-fn split_exec(exec: &str) -> Result<Vec<String>, ()> {
+fn desktop_list_matches(
+    entry_desktops: &[&str],
+    current_desktops: &[String],
+) -> bool {
+    entry_desktops
+        .iter()
+        .filter(|d| !d.is_empty())
+        .any(|entry_desktop| {
+            current_desktops
+                .iter()
+                .any(|current| entry_desktop.eq_ignore_ascii_case(current))
+                || entry_desktop.eq_ignore_ascii_case("WaylandCraft")
+        })
+}
+
+fn executable_exists(command: &str) -> bool {
+    let path = Path::new(command);
+    if path.components().count() > 1 {
+        return is_executable(path);
+    }
+
+    std::env::var_os("PATH")
+        .map(|paths| {
+            std::env::split_paths(&paths)
+                .any(|dir| is_executable(&dir.join(command)))
+        })
+        .unwrap_or(false)
+}
+
+#[cfg(unix)]
+fn is_executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+
+    path.is_file()
+        && path
+            .metadata()
+            .map(|m| m.permissions().mode() & 0o111 != 0)
+            .unwrap_or(false)
+}
+
+#[cfg(not(unix))]
+fn is_executable(path: &Path) -> bool {
+    path.is_file()
+}
+
+fn terminal_command() -> Option<(String, Vec<String>)> {
+    if let Some(terminal) = std::env::var("TERMINAL")
+        .ok()
+        .filter(|terminal| executable_exists(terminal))
+    {
+        return Some((terminal, vec!["-e".into()]));
+    }
+
+    [
+        ("x-terminal-emulator", "-e"),
+        ("foot", "-e"),
+        ("alacritty", "-e"),
+        ("kitty", "-e"),
+        ("wezterm", "start"),
+        ("konsole", "-e"),
+        ("gnome-terminal", "--"),
+        ("xterm", "-e"),
+    ]
+    .iter()
+    .find(|(cmd, _)| executable_exists(cmd))
+    .map(|(cmd, exec_arg)| ((*cmd).into(), vec![(*exec_arg).into()]))
+}
+
+fn split_exec<L>(
+    entry: &DesktopEntry,
+    exec: &str,
+    locales: &[L],
+) -> Result<Vec<String>, ()>
+where
+    L: AsRef<str>,
+{
     let parts = shlex::split(exec).ok_or(())?;
     let mut uparts = vec![];
     for part in parts {
-        if let Some(p) = unpercent(&part)? {
-            uparts.push(p);
+        match expand_field_code(entry, &part, locales)? {
+            FieldExpansion::None => {}
+            FieldExpansion::One(arg) => uparts.push(arg),
+            FieldExpansion::Many(args) => uparts.extend(args),
         }
     }
     Ok(uparts)
 }
 
-// Undo percent sign escaping and check for field codes
-// This implementation is strict. A properly formatted argument may either be
-// a single field code by itself or a normal argument with properly escaped
-// percent signs.
-fn unpercent(arg: &str) -> Result<Option<String>, ()> {
-    // Check if argument is a field code like %f
-    let mut iter = arg.chars();
-    if arg.len() >= 2
-        && iter.next() == Some('%')
-        && iter.next().is_some_and(|c| c.is_ascii_alphabetic())
-    {
-        if arg.len() > 2 {
-            // Not a normal field code if longer than a single percent sign
-            // and single ascii alphabetic character.
-            return Err(());
+enum FieldExpansion {
+    None,
+    One(String),
+    Many(Vec<String>),
+}
+
+fn expand_field_code<L>(
+    entry: &DesktopEntry,
+    arg: &str,
+    locales: &[L],
+) -> Result<FieldExpansion, ()>
+where
+    L: AsRef<str>,
+{
+    match arg {
+        "%f" | "%F" | "%u" | "%U" => return Ok(FieldExpansion::None),
+        "%i" => {
+            if let Some(icon) = entry.icon() {
+                return Ok(FieldExpansion::Many(vec![
+                    "--icon".into(),
+                    icon.into(),
+                ]));
+            }
+            return Ok(FieldExpansion::None);
         }
-        // Correct field code
-        return Ok(None);
+        "%c" => {
+            return Ok(entry
+                .name(locales)
+                .map(|name| FieldExpansion::One(name.into_owned()))
+                .unwrap_or(FieldExpansion::None));
+        }
+        "%k" => {
+            return Ok(FieldExpansion::One(
+                entry.path.to_string_lossy().into_owned(),
+            ));
+        }
+        "%d" | "%D" | "%n" | "%N" | "%v" | "%m" => {
+            return Ok(FieldExpansion::None);
+        }
+        _ => {}
     }
 
-    // Field codes handled, now assemble output while checking for properly
-    // escaped percent signs.
     let mut output = String::new();
     let mut iter = arg.chars();
     while let Some(c) = iter.next() {
@@ -185,5 +345,5 @@ fn unpercent(arg: &str) -> Result<Option<String>, ()> {
         }
     }
 
-    Ok(Some(output))
+    Ok(FieldExpansion::One(output))
 }
