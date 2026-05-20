@@ -11,6 +11,7 @@ public class TrayManager {
 	private final WaylandCraft wlc;
 	private long lastRefresh = 0;
 	private List<TrayItem> items = List.of();
+	public long version = 0;
 	private HashMap<String, TrayItem> cache = new HashMap<String, TrayItem>();
 	
 	public TrayManager(WaylandCraft wlc) {
@@ -19,7 +20,7 @@ public class TrayManager {
 	
 	public List<TrayItem> items() {
 		long now = System.currentTimeMillis();
-		if(now - lastRefresh > 500) {
+		if(now - lastRefresh > 3000) {
 			refresh();
 			lastRefresh = now;
 		}
@@ -43,6 +44,7 @@ public class TrayManager {
 		}
 		cache = updatedCache;
 		items = List.copyOf(updated);
+		version++;
 	}
 	
 	private boolean same(String a, String b) {
