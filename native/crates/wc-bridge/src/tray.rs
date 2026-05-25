@@ -406,14 +406,13 @@ impl StatusNotifierWatcher {
             });
         }
 
-        if let Some((bus, path)) = service.split_once('/') {
-            if !bus.is_empty() && !path.is_empty() {
+        if let Some((bus, path)) = service.split_once('/')
+            && !bus.is_empty() && !path.is_empty() {
                 return Ok(RegisteredTrayItem {
                     service: bus.into(),
                     path: format!("/{path}"),
                 });
             }
-        }
 
         Ok(RegisteredTrayItem {
             service,
