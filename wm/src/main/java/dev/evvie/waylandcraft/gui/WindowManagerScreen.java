@@ -12,6 +12,7 @@ import org.joml.Matrix3x2fStack;
 import org.lwjgl.glfw.GLFW;
 
 import dev.evvie.waylandcraft.WaylandCraft;
+import dev.evvie.waylandcraft.wm.WMAddon;
 import dev.evvie.waylandcraft.bridge.WLCAbstractWindow;
 import dev.evvie.waylandcraft.bridge.WLCPopup;
 import dev.evvie.waylandcraft.bridge.WLCSurface;
@@ -34,6 +35,7 @@ import net.minecraft.client.MouseHandler;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.components.SpriteIconButton;
 import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.screens.Screen;
@@ -49,11 +51,15 @@ public class WindowManagerScreen extends Screen {
 	
 	private SelectorWidget<WLCToplevel> selector;
 	private ArrayList<Button> buttons = new ArrayList<Button>();
+	private ArrayList<Button> workspaceButtons = new ArrayList<Button>();
 	private Button grabButton;
 	private Button resizeButton;
 	private Button hideButton;
 	private Button pinButton;
 	private Button itemButton;
+	private Button moveWsButton;
+	private EditBox editLabel;
+	private Button persistentToggle;
 	private static final int TRAY_ICON_SIZE = 12;
 	private static final int TRAY_ICON_GAP = 3;
 	private static final int TRAY_Y = 15;
@@ -82,11 +88,27 @@ public class WindowManagerScreen extends Screen {
 	public ArrayList<WindowElement> windows = new ArrayList<WindowElement>();
 	
 	private ImplicitGrab implicitGrab = null;
+	private @Nullable dev.evvie.waylandcraft.block.WorkspaceBlockEntity sourceBlockEntity = null;
+	private @Nullable WorkspaceEditPopup editPopup = null;
 	
 	public WindowManagerScreen(WaylandCraft wlc) {
+		this(wlc, -1, null);
+	}
+
+	public WindowManagerScreen(WaylandCraft wlc, int initialWorkspace, @Nullable dev.evvie.waylandcraft.block.WorkspaceBlockEntity blockEntity) {
 		super(Component.literal("Window Manager"));
 		this.wlc = wlc;
 		wlc.suppressWindowAutoFocus = true;
+		this.sourceBlockEntity = blockEntity;
+
+		if (WMAddon.workspaceManager != null) {
+			if (initialWorkspace >= 0 && initialWorkspace < WMAddon.workspaceManager.getWorkspaces().size()) {
+				WMAddon.workspaceManager.setActiveWorkspace(initialWorkspace);
+				WMAddon.workspaceManager.setShowingAll(false);
+			} else if (initialWorkspace == -2) { // Special case for "ALL"
+				WMAddon.workspaceManager.setShowingAll(true);
+			}
+		}
 	}
 	
 	@Override
@@ -121,6 +143,27 @@ public class WindowManagerScreen extends Screen {
 			}
 		};
 		addRenderableWidget(selector);
+
+		if (WMAddon.workspaceManager != null) {
+			int wsX = leftMargin;
+			int wsY = topMargin - 17 - 22;
+
+			Button allBtn = Button.builder(Component.literal("ALL"), b -> {
+				WMAddon.workspaceManager.setShowingAll(true);
+			}).pos(wsX, wsY).size(30, 18).build();
+			addRenderableWidget(allBtn);
+			wsX += 35;
+
+			for (dev.evvie.waylandcraft.wm.IWorkspace ws : WMAddon.workspaceManager.getWorkspaces()) {
+				final int idx = ws.getIndex();
+				Button wsBtn = Button.builder(Component.literal(ws.getLabel()), b -> {
+					WMAddon.workspaceManager.setActiveWorkspace(idx);
+				}).pos(wsX, wsY).size(40, 18).build();
+				addRenderableWidget(wsBtn);
+				workspaceButtons.add(wsBtn);
+				wsX += 45;
+			}
+		}
 		
 		grabButton = Button.builder(Component.literal("Grab"), this::onGrabPressed)
 				.pos(width - buttonWidth - margin + 1, margin)
@@ -160,12 +203,35 @@ public class WindowManagerScreen extends Screen {
 		itemButton.setTooltip(Tooltip.create(Component.literal("Give Window Item")));
 		itemButton.setTooltipDelay(Duration.ofMillis(700));
 		buttons.add(itemButton);
+
+		moveWsButton = SpriteIconButton.builder(Component.literal("Move to WS"), this::onMoveWsPressed, true)
+				.sprite(Identifier.fromNamespaceAndPath("waylandcraft", "move"), 16, 16)
+				.size(22, 22)
+				.build();
+		moveWsButton.setPosition(3, topMargin + 90);
+		moveWsButton.setTooltip(Tooltip.create(Component.literal("Move to Next Workspace")));
+		moveWsButton.setTooltipDelay(Duration.ofMillis(700));
+		buttons.add(moveWsButton);
 		
 		addRenderableWidget(grabButton);
 		addRenderableWidget(resizeButton);
 		addRenderableWidget(hideButton);
 		addRenderableWidget(pinButton);
 		addRenderableWidget(itemButton);
+		addRenderableWidget(moveWsButton);
+
+		editLabel = new EditBox(Minecraft.getInstance().font, 0, 0, 80, 12, Component.literal("Label"));
+		editLabel.visible = false;
+		addRenderableWidget(editLabel);
+
+		persistentToggle = Button.builder(Component.literal("Persistent: No"), b -> {
+			if (editPopup != null) {
+				editPopup.togglePersistent();
+				b.setMessage(Component.literal("Persistent: " + (editPopup.workspace.isPersistent() ? "Yes" : "No")));
+			}
+		}).pos(0, 0).size(80, 12).build();
+		persistentToggle.visible = false;
+		addRenderableWidget(persistentToggle);
 		
 		wlc.bridge.activateKeyboard();
 	}
@@ -207,6 +273,13 @@ public class WindowManagerScreen extends Screen {
 		if(focused == null) return;
 		wlc.itemManager.giveItem(focused);
 	}
+
+	private void onMoveWsPressed(Button button) {
+		if (focused == null || WMAddon.workspaceManager == null) return;
+		int current = WMAddon.workspaceManager.getWorkspaceFor(focused.getHandle()).getIndex();
+		int next = (current + 1) % WMAddon.workspaceManager.getWorkspaces().size();
+		WMAddon.workspaceManager.moveToWorkspace(focused.getHandle(), next);
+	}
 	
 	private void exitResizeMode() {
 		if(resizeToplevel != null && resizeToplevel.isAlive()) wlc.bridge.resizeToplevel(resizeToplevel, resizeWidth, resizeHeight);
@@ -244,6 +317,16 @@ public class WindowManagerScreen extends Screen {
 		wlc.bridge.setOutputBounds(areaWidth * guiScale, areaHeight * guiScale);
 		
 		WLCToplevel[] toplevels = wlc.bridge.getMappedToplevels();
+		
+		if (WMAddon.workspaceManager != null) {
+			if (!WMAddon.workspaceManager.isShowingAll()) {
+				int activeWs = WMAddon.workspaceManager.getActiveWorkspaceIndex();
+				toplevels = java.util.Arrays.stream(toplevels)
+						.filter(t -> WMAddon.workspaceManager.getWorkspaceFor(t.getHandle()).getIndex() == activeWs)
+						.toArray(WLCToplevel[]::new);
+			}
+		}
+
 		selector.setEntries(toplevels);
 		
 		if(resizeMode && !resizeToplevel.isAlive()) {
@@ -312,6 +395,7 @@ public class WindowManagerScreen extends Screen {
 			hideButton.active = wlc.hasDisplayFor(focused);
 			pinButton.active = true;
 			itemButton.active = true;
+			moveWsButton.active = true;
 		}
 		else {
 			grabButton.active = false;
@@ -319,6 +403,7 @@ public class WindowManagerScreen extends Screen {
 			hideButton.active = false;
 			pinButton.active = false;
 			itemButton.active = false;
+			moveWsButton.active = false;
 		}
 		
 		buttons.forEach((b) -> b.visible = true);
@@ -329,9 +414,17 @@ public class WindowManagerScreen extends Screen {
 			selector.visible = false;
 		}
 		
+		if (WMAddon.workspaceManager != null) {
+			List<? extends dev.evvie.waylandcraft.wm.IWorkspace> workspaces = WMAddon.workspaceManager.getWorkspaces();
+			for (int idx = 0; idx < workspaceButtons.size() && idx < workspaces.size(); idx++) {
+				workspaceButtons.get(idx).setMessage(Component.literal(workspaces.get(idx).getLabel()));
+			}
+		}
+
 		super.extractRenderState(context, i, j, f);
 		extractTrayRenderState(context);
 		extractTrayMenuRenderState(context, i, j);
+		extractWorkspaceEditRenderState(context, i, j);
 	}
 	
 	private void extractTrayRenderState(GuiGraphicsExtractor context) {
@@ -351,6 +444,11 @@ public class WindowManagerScreen extends Screen {
 	private void extractTrayMenuRenderState(GuiGraphicsExtractor context, int mouseX, int mouseY) {
 		if(trayMenuPopup == null) return;
 		trayMenuPopup.extractRenderState(context, mouseX, mouseY);
+	}
+
+	private void extractWorkspaceEditRenderState(GuiGraphicsExtractor context, int mouseX, int mouseY) {
+		if (editPopup == null) return;
+		editPopup.extractRenderState(context, mouseX, mouseY);
 	}
 	
 	@Override
@@ -451,6 +549,12 @@ public class WindowManagerScreen extends Screen {
 	@Override
 	public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
 		if(resizeMode) return true;
+
+		if (editPopup != null) {
+			if (editPopup.mouseClicked(event.x(), event.y(), event.button())) return true;
+			editPopup = null;
+			return true;
+		}
 		
 		TrayItem trayItem = trayItemAt(event.x(), event.y());
 		if(trayItem != null) {
@@ -461,6 +565,20 @@ public class WindowManagerScreen extends Screen {
 				return true;
 			}
 			return true;
+		}
+
+		if (WMAddon.workspaceManager != null && event.button() == 1) {
+			int wsX = leftMargin;
+			int wsY = topMargin - 17 - 22;
+			// Skip ALL button
+			wsX += 35;
+			for (dev.evvie.waylandcraft.wm.IWorkspace ws : WMAddon.workspaceManager.getWorkspaces()) {
+				if (event.x() >= wsX && event.x() < wsX + 40 && event.y() >= wsY && event.y() < wsY + 18) {
+					editPopup = new WorkspaceEditPopup(ws, (int) event.x(), (int) event.y());
+					return true;
+				}
+				wsX += 45;
+			}
 		}
 		
 		if(trayMenuPopup != null) {
@@ -601,6 +719,14 @@ public class WindowManagerScreen extends Screen {
 			implicitGrab = null;
 		}
 		wlc.bridge.deactivateKeyboard();
+
+		if (sourceBlockEntity != null && WMAddon.workspaceManager != null) {
+			if (WMAddon.workspaceManager.isShowingAll()) {
+				sourceBlockEntity.setLinkedWorkspaceIndex(-2);
+			} else {
+				sourceBlockEntity.setLinkedWorkspaceIndex(WMAddon.workspaceManager.getActiveWorkspaceIndex());
+			}
+		}
 	}
 	
 	private void prepareToplevel(WLCToplevel toplevel) {
@@ -830,5 +956,61 @@ public class WindowManagerScreen extends Screen {
 			return label;
 		}
 	}
-	
+
+	private class WorkspaceEditPopup {
+		private final dev.evvie.waylandcraft.wm.IWorkspace workspace;
+		private final int x;
+		private final int y;
+		private final int width = 100;
+		private final int height = 50;
+
+		public WorkspaceEditPopup(dev.evvie.waylandcraft.wm.IWorkspace workspace, int x, int y) {
+			this.workspace = workspace;
+			this.x = Math.min(x, WindowManagerScreen.this.width - width - 5);
+			this.y = Math.min(y, WindowManagerScreen.this.height - height - 5);
+
+			editLabel.setX(this.x + 10);
+			editLabel.setY(this.y + 15);
+			editLabel.setValue(workspace.getLabel());
+			editLabel.visible = true;
+			editLabel.setFocused(true);
+			WindowManagerScreen.this.setFocused(editLabel);
+
+			persistentToggle.setX(this.x + 10);
+			persistentToggle.setY(this.y + 32);
+			persistentToggle.setMessage(Component.literal("Persistent: " + (workspace.isPersistent() ? "Yes" : "No")));
+			persistentToggle.visible = true;
+		}
+
+		public void extractRenderState(GuiGraphicsExtractor context, int mouseX, int mouseY) {
+			context.fill(x, y, x + width, y + height, ARGB.color(240, 20, 20, 20));
+			context.outline(x, y, width, height, Color.white.getRGB());
+			
+			Font font = Minecraft.getInstance().font;
+			context.text(font, "Edit Workspace", x + 5, y + 4, Color.lightGray.getRGB(), false);
+		}
+
+		public boolean mouseClicked(double mouseX, double mouseY, int button) {
+			if (mouseX >= x && mouseX < x + width && mouseY >= y && mouseY < y + height) {
+				return true; // Clicked inside
+			}
+			
+			// Clicked outside, save and close
+			save();
+			return false;
+		}
+
+		public void togglePersistent() {
+			workspace.setPersistent(!workspace.isPersistent());
+		}
+
+		public void save() {
+			if (WMAddon.workspaceManager != null) {
+				WMAddon.workspaceManager.updateWorkspace(workspace.getIndex(), editLabel.getValue(), workspace.isPersistent());
+			}
+			editLabel.visible = false;
+			persistentToggle.visible = false;
+			WindowManagerScreen.this.setFocused(null);
+		}
+	}
 }
